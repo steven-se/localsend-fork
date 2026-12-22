@@ -10,7 +10,7 @@ import 'package:localsend_isolates/rust/frb_generated.dart';
 
 part 'server.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `handle_server_event`, `handle_web_event`, `recv_opt`, `resolve_file_content`, `resolve_upload_target`, `stop`
+// These functions are ignored because they are not marked as `pub`: `handle_server_event`, `handle_web_event`, `recv_opt`, `resolve_file_content`, `resolve_upload_target`, `running_server`, `stop`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ServerInstance`
 
 /// Starts the HTTP server on the given port (IPv4 and IPv6).
@@ -224,10 +224,12 @@ sealed class RsServerEvent with _$RsServerEvent {
 
   /// `POST /api/localsend/v2/cancel` was received for a session this server
   /// does not manage: the remote device cancels a transfer this application
-  /// is currently *sending* to it. The application must verify that [ip]
-  /// matches the target of the send session before cancelling it.
+  /// is currently *sending* to it. The application must verify that [ip] or
+  /// [sender_fingerprint], which is proven by the client certificate, matches
+  /// the target of the send session before cancelling it.
   const factory RsServerEvent.cancelReceived({
     required String ip,
+    String? senderFingerprint,
     required String sessionId,
   }) = RsServerEvent_CancelReceived;
 

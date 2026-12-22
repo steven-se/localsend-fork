@@ -34,6 +34,20 @@ class StartSmartScan extends AsyncGlobalAction {
   }
 }
 
+/// Looks for devices when none is known yet. Waiting for their announcements
+/// is not enough: a VPN on this device may block them.
+class StartInitialScan extends AsyncGlobalAction {
+  @override
+  Future<void> reduce() async {
+    await ref.redux(localIpProvider).dispatchAsync(FetchLocalIpAction());
+    final state = ref.read(nearbyDevicesProvider);
+    if (state.devices.isNotEmpty || state.runningFavoriteScan) {
+      return;
+    }
+    await dispatchAsync(StartSmartScan());
+  }
+}
+
 /// HTTP based discovery on a fixed set of subnets.
 class StartLegacySubnetScan extends AsyncGlobalAction {
   final List<String> subnets;

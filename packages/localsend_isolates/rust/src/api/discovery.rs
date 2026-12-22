@@ -1,3 +1,4 @@
+use crate::api::server::running_server;
 use crate::frb_generated::StreamSink;
 use localsend::discovery::{
     ChannelState, DeviceChannel, DeviceIdentity, DeviceLog, DeviceLogEvent, DiscoveredDevice,
@@ -203,6 +204,22 @@ impl DiscoveryInstance {
         }
         self.cancel.cancel();
     }
+
+    /// Lets the device send to this one in the background, in case its
+    /// connections do not arrive here.
+    fn serve_reversed(self: &Arc<Self>, fingerprint: String) {
+        let instance = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                result = instance.handle.serve_reversed(&fingerprint, running_server) => {
+                    if let Err(err) = result {
+                        tracing::debug!("No reversed connection to {fingerprint}: {err:#}");
+                    }
+                }
+                _ = instance.cancel.cancelled() => {}
+            }
+        });
+    }
 }
 
 /// The most recently started discovery. A Flutter hot restart kills all Dart
@@ -338,9 +355,12 @@ impl RsDiscovery {
             let event = match event {
                 Some(
                     DiscoveryEvent::Discovered { device } | DiscoveryEvent::Updated { device },
-                ) => handle
-                    .device_by_fingerprint(&device.fingerprint)
-                    .map(|stored| RsDiscoveryEvent::Device(rs_stored_device(stored))),
+                ) => {
+                    self.instance.serve_reversed(device.fingerprint.clone());
+                    handle
+                        .device_by_fingerprint(&device.fingerprint)
+                        .map(|stored| RsDiscoveryEvent::Device(rs_stored_device(stored)))
+                }
                 Some(DiscoveryEvent::Unreachable { device, error }) => {
                     unconfirmed_device(handle, &device.fingerprint).map(|stored| {
                         // The stored state may include a later failure than

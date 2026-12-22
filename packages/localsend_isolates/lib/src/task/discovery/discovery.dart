@@ -25,6 +25,9 @@ class DiscoveryService {
 
   final Ref _ref;
   RsDiscovery? _discovery;
+
+  /// Completes once the latest attempt to (re)start the discovery succeeded or failed.
+  Completer<void> _startAttempt = Completer();
   Completer<void> _retryCompleter = Completer();
   bool _listening = false;
 
@@ -86,6 +89,9 @@ class DiscoveryService {
         _logger.warning('Could not start discovery (group: ${syncState.multicastGroup}, port: ${syncState.port})', e);
         // Wait for the next restart request instead of hot-looping
         _retryCompleter = Completer();
+        if (!_startAttempt.isCompleted) {
+          _startAttempt.complete();
+        }
         await _retryCompleter.future;
         continue;
       }
@@ -100,6 +106,9 @@ class DiscoveryService {
       }
 
       _discovery = discovery;
+      if (!_startAttempt.isCompleted) {
+        _startAttempt.complete();
+      }
 
       // Tell everyone in the network that I am online.
       unawaited(discovery.announce());
@@ -128,6 +137,10 @@ class DiscoveryService {
 
   /// Restarts the discovery, e.g. after the port or the network settings changed.
   void restartListener() {
+    if (_startAttempt.isCompleted) {
+      _startAttempt = Completer();
+    }
+
     final discovery = _discovery;
     if (discovery != null) {
       // Ends the listen stream, which makes [startListener] rebind.
@@ -182,6 +195,9 @@ class DiscoveryService {
     required bool https,
     required Duration grace,
   }) async {
+    // The app requests this right after it starts or resumes.
+    await _startAttempt.future;
+
     final discovery = _discovery;
     if (discovery == null) {
       _logger.info('Discovery is not running, skipping staged discovery');

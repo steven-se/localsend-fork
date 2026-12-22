@@ -482,7 +482,8 @@ class ReceiveController {
       return;
     }
 
-    if (selectedSession.target.ip != event.ip) {
+    // The address differs when the target was reached over a connection it opened itself.
+    if (selectedSession.target.ip != event.ip && selectedSession.target.fingerprint != event.senderFingerprint) {
       return;
     }
 

@@ -291,13 +291,13 @@ impl App {
                     );
                 }
             }
-            ServerEventV2::CancelReceived { ip, session_id } => {
-                if let Some(send) = &self.send
-                    && send.session_id.as_deref() == Some(session_id.as_str())
-                    && send.host == ip.to_string()
-                {
-                    send.cancel.by_peer.store(true, Ordering::Relaxed);
-                    send.cancel.token.cancel();
+            ServerEventV2::CancelReceived {
+                ip,
+                sender_fingerprint,
+                session_id,
+            } => {
+                if let Some(send) = &self.send {
+                    send.cancel_by_peer(ip, sender_fingerprint.as_deref(), &session_id);
                 }
             }
             ServerEventV2::ListenerFailed { error } => {

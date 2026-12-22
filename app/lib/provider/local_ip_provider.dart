@@ -101,6 +101,11 @@ Future<List<String>> _getIp({
           .where((ip) => !ip.contains(':')) // ignore IPv6 for now
           .toList();
 
+  if ((whitelist != null || blacklist != null) && !nativeResult.contains(ip)) {
+    // The Wi-Fi IP is not filtered by itself.
+    ip = null;
+  }
+
   final addresses = rankIpAddresses(nativeResult, ip);
   _logger.info('Network state: $addresses');
   return addresses;

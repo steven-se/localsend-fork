@@ -10,7 +10,6 @@ import 'package:localsend_app/pages/web_share_page.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
-import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/provider/settings_provider.dart';
@@ -219,17 +218,3 @@ final sendTabVmProvider = ViewProvider((ref) {
     },
   );
 });
-
-class SendTabInitAction extends AsyncGlobalAction {
-  final BuildContext context;
-
-  SendTabInitAction(this.context);
-
-  @override
-  Future<void> reduce() async {
-    final devices = ref.read(nearbyDevicesProvider).devices;
-    if (devices.isEmpty) {
-      await dispatchAsync(StartSmartScan());
-    }
-  }
-}

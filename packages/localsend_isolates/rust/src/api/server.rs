@@ -2,6 +2,7 @@ use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 pub use localsend::http::dto_v2::RegisterDtoV2;
 use localsend::http::server::ServerConfigV2;
+use localsend::http::server::ServerHandle;
 pub use localsend::http::server::TlsConfig;
 use localsend::http::server::common::save::FileUploadTarget;
 use localsend::http::server::internal::{InternalConfig, InternalEvent};
@@ -72,9 +73,14 @@ pub enum RsServerEvent {
 
     /// `POST /api/localsend/v2/cancel` was received for a session this server
     /// does not manage: the remote device cancels a transfer this application
-    /// is currently *sending* to it. The application must verify that [ip]
-    /// matches the target of the send session before cancelling it.
-    CancelReceived { ip: String, session_id: String },
+    /// is currently *sending* to it. The application must verify that [ip] or
+    /// [sender_fingerprint], which is proven by the client certificate, matches
+    /// the target of the send session before cancelling it.
+    CancelReceived {
+        ip: String,
+        sender_fingerprint: Option<String>,
+        session_id: String,
+    },
 
     /// A web client requests to download the shared files via `POST /api/localsend/v2/prepare-download`.
     ///
@@ -126,7 +132,7 @@ pub struct RsHttpServer {
 /// [RUNNING_SERVER] so that a leftover instance can be stopped without its
 /// Dart owner.
 struct ServerInstance {
-    handle: localsend::http::server::ServerHandle,
+    handle: Arc<ServerHandle>,
     stop_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
@@ -146,6 +152,11 @@ impl ServerInstance {
 /// bound forever; [start_server] stops such a leftover instance before
 /// binding again.
 static RUNNING_SERVER: Mutex<Option<Arc<ServerInstance>>> = Mutex::const_new(None);
+
+pub(crate) async fn running_server() -> Option<Arc<ServerHandle>> {
+    let server = RUNNING_SERVER.lock().await;
+    server.as_ref().map(|server| server.handle.clone())
+}
 
 /// Configuration for the pages served to browsers. Always part of the server
 /// configuration: even with web share disabled ([WebMode::Disabled]), the
@@ -277,7 +288,7 @@ pub async fn start_server(
     .await?;
 
     let instance = Arc::new(ServerInstance {
-        handle,
+        handle: Arc::new(handle),
         stop_tx: Mutex::new(Some(stop_tx)),
     });
     *running_server = Some(instance.clone());
@@ -426,9 +437,14 @@ impl RsHttpServer {
                 sink.add(RsServerEvent::PrepareUploadAborted { session_id })
                     .is_ok()
             }
-            ServerEventV2::CancelReceived { ip, session_id } => sink
+            ServerEventV2::CancelReceived {
+                ip,
+                sender_fingerprint,
+                session_id,
+            } => sink
                 .add(RsServerEvent::CancelReceived {
                     ip: ip.to_string(),
+                    sender_fingerprint,
                     session_id,
                 })
                 .is_ok(),

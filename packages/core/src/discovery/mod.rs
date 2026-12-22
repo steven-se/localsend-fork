@@ -7,13 +7,15 @@ pub use store::{
 
 use crate::http::client::{ClientError, LsHttpClientV2};
 use crate::http::dto_v2::{RegisterDtoV2, RegisterResponseDtoV2};
-use crate::http::server::PeerIp;
+use crate::http::server::reverse::relay_port;
+use crate::http::server::{PeerIp, ServerHandle};
 use crate::model::discovery::{MulticastMessageV2, ProtocolType};
 use crate::multicast::{self, MulticastConfig, MulticastDevice, MulticastEvent, MulticastHandle};
 use crate::util::error::ErrorChain;
 use crate::util::interface::InterfaceFilter;
 use futures_util::StreamExt;
 use std::collections::HashSet;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -28,6 +30,18 @@ pub const DEFAULT_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Capacity of the internal multicast event channel.
 const MULTICAST_CHANNEL_SIZE: usize = 64;
+
+/// How long a reached device has to reach this device in turn, before
+/// [`DiscoveryHandle::serve_reversed`] considers it blocked.
+const INBOUND_GRACE: Duration = Duration::from_secs(1);
+
+/// How long [`DiscoveryHandle::serve_reversed`] waits for the answer of a
+/// device. Longer than the discovery, as the device is known to be there.
+const REVERSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long [`DiscoveryHandle::serve_reversed`] waits before it replaces a
+/// connection that was lost or could not be opened.
+const REVERSE_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// How many hosts a subnet scan probes at once, matching the Flutter app's
 /// legacy HTTP discovery.
@@ -143,6 +157,10 @@ struct DiscoveryState {
     /// The devices (by fingerprint) and channels a dial-back is currently
     /// running for, see [`dial_back`].
     dialing_back: std::sync::Mutex<HashSet<(String, DeviceChannel)>>,
+
+    /// The devices (by fingerprint) that [`DiscoveryHandle::serve_reversed`]
+    /// is currently running for.
+    reversing: std::sync::Mutex<HashSet<String>>,
 
     /// Number of confirmations in this run, on which
     /// [`DiscoveryHandle::discover_staged`] decides whether to escalate.
@@ -269,7 +287,15 @@ impl DiscoveryHandle {
     /// Returns once the whole announcement burst has been sent, which takes a
     /// few seconds, or immediately once discovery has been stopped or
     /// multicast is unavailable.
+    ///
+    /// Devices that keep a connection open because nothing else reaches them
+    /// are emitted as `Updated` right away.
     pub async fn announce(&self) {
+        for StatefulDevice { device, .. } in self.devices() {
+            if relay_port(&device.fingerprint).is_some() {
+                self.state.emit(DiscoveryEvent::Updated { device });
+            }
+        }
         if let Ok(multicast) = &self.multicast {
             multicast.announce().await;
         }
@@ -495,6 +521,64 @@ impl DiscoveryHandle {
         }
     }
 
+    /// Lets a device send to this one although its connections do not arrive,
+    /// e.g. because a VPN blocks them: keeps a connection to the device open
+    /// and serves it with the running server, which `server` returns.
+    ///
+    /// To be called whenever a device is confirmed. Returns when the device
+    /// does not need or support this, or when this is already running for it.
+    pub async fn serve_reversed<F>(
+        &self,
+        fingerprint: &str,
+        server: impl Fn() -> F,
+    ) -> Result<(), ClientError>
+    where
+        F: Future<Output = Option<Arc<ServerHandle>>>,
+    {
+        let key = fingerprint.to_string();
+        if !self.state.reversing.lock().unwrap().insert(key) {
+            return Ok(());
+        }
+        let _guard = ReverseGuard {
+            state: &self.state,
+            fingerprint,
+        };
+
+        tokio::time::sleep(INBOUND_GRACE).await;
+        let Some(device) = self.device_by_fingerprint(fingerprint) else {
+            return Ok(());
+        };
+        let mut channels = device.channels.values();
+        if !device.verified || channels.any(|channel| channel.inbound.is_some()) {
+            return Ok(());
+        }
+
+        let client = LsHttpClientV2::try_new(
+            &self.state.identity.private_key_pem,
+            &self.state.identity.cert_pem,
+            Some(fingerprint.to_string()),
+            Some(REVERSE_TIMEOUT),
+        )?;
+        while let Some(device) = self.device_by_fingerprint(fingerprint) {
+            let channels = device.get_ranked_channels().into_iter();
+            for HttpChannel { host, port, .. } in channels.filter_map(DeviceChannel::http) {
+                // A used connection is replaced over the same channel, as all
+                // requests of a transfer must come from the same address.
+                while let Some(server) = server().await {
+                    let info = self.state.register_dto();
+                    match server.serve_reversed(&client, host, *port, info).await {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(err) if err.is_unreachable() => break,
+                        Err(err) => return Err(err),
+                    }
+                }
+            }
+            tokio::time::sleep(REVERSE_RETRY_DELAY).await;
+        }
+        Ok(())
+    }
+
     /// All confirmed devices in the order they were first observed.
     pub fn devices(&self) -> Vec<StatefulDevice> {
         self.state.store.devices()
@@ -544,6 +628,18 @@ impl Drop for ScanGuard<'_> {
     }
 }
 
+/// Allows [`DiscoveryHandle::serve_reversed`] to run for the device again.
+struct ReverseGuard<'a> {
+    state: &'a DiscoveryState,
+    fingerprint: &'a str,
+}
+
+impl Drop for ReverseGuard<'_> {
+    fn drop(&mut self) {
+        (self.state.reversing.lock().unwrap()).remove(self.fingerprint);
+    }
+}
+
 /// Binds the multicast sockets and starts answering announcements of other
 /// devices. Nothing is announced until [`DiscoveryHandle::announce`] is called.
 ///
@@ -576,6 +672,7 @@ pub async fn start(config: DiscoveryConfig, stop_rx: oneshot::Receiver<()>) -> D
         answering: AtomicBool::new(true),
         scanning: std::sync::Mutex::new(HashSet::new()),
         dialing_back: std::sync::Mutex::new(HashSet::new()),
+        reversing: std::sync::Mutex::new(HashSet::new()),
         confirmations: AtomicU64::new(0),
     });
 

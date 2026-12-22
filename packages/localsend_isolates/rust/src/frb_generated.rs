@@ -4900,9 +4900,11 @@ impl SseDecode for crate::api::server::RsServerEvent {
             }
             5 => {
                 let mut var_ip = <String>::sse_decode(deserializer);
+                let mut var_senderFingerprint = <Option<String>>::sse_decode(deserializer);
                 let mut var_sessionId = <String>::sse_decode(deserializer);
                 return crate::api::server::RsServerEvent::CancelReceived {
                     ip: var_ip,
+                    sender_fingerprint: var_senderFingerprint,
                     session_id: var_sessionId,
                 };
             }
@@ -6434,9 +6436,14 @@ impl flutter_rust_bridge::IntoDart for crate::api::server::RsServerEvent {
             crate::api::server::RsServerEvent::PrepareUploadAborted { session_id } => {
                 [4.into_dart(), session_id.into_into_dart().into_dart()].into_dart()
             }
-            crate::api::server::RsServerEvent::CancelReceived { ip, session_id } => [
+            crate::api::server::RsServerEvent::CancelReceived {
+                ip,
+                sender_fingerprint,
+                session_id,
+            } => [
                 5.into_dart(),
                 ip.into_into_dart().into_dart(),
+                sender_fingerprint.into_into_dart().into_dart(),
                 session_id.into_into_dart().into_dart(),
             ]
             .into_dart(),
@@ -7906,9 +7913,14 @@ impl SseEncode for crate::api::server::RsServerEvent {
                 <i32>::sse_encode(4, serializer);
                 <String>::sse_encode(session_id, serializer);
             }
-            crate::api::server::RsServerEvent::CancelReceived { ip, session_id } => {
+            crate::api::server::RsServerEvent::CancelReceived {
+                ip,
+                sender_fingerprint,
+                session_id,
+            } => {
                 <i32>::sse_encode(5, serializer);
                 <String>::sse_encode(ip, serializer);
+                <Option<String>>::sse_encode(sender_fingerprint, serializer);
                 <String>::sse_encode(session_id, serializer);
             }
             crate::api::server::RsServerEvent::WebPrepareDownload {

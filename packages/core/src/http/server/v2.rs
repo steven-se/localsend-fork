@@ -1,3 +1,4 @@
+use crate::crypto::cert::fingerprint_from_cert_der;
 use crate::http::dto_v2::{
     InfoResponseDtoV2, PrepareUploadRequestDtoV2, PrepareUploadResponseDtoV2, RegisterDtoV2,
     RegisterResponseDtoV2,
@@ -124,11 +125,16 @@ pub enum ServerEventV2 {
     /// that this application is currently *sending* to it: the session ID is
     /// the one issued by the remote device during prepare-upload.
     ///
-    /// The application must verify that `ip` matches the target of the
-    /// send session before cancelling it.
+    /// The application must verify that `ip` or `sender_fingerprint` matches
+    /// the target of the send session before cancelling it.
     CancelReceived {
         /// The IP address of the remote device requesting the cancellation.
         ip: PeerIp,
+
+        /// The SHA-256 fingerprint of the client certificate, `None` without one.
+        /// Other than the IP address, it also identifies a target that was
+        /// reached over a connection it opened itself.
+        sender_fingerprint: Option<String>,
 
         /// The session ID as known by the remote device.
         session_id: String,
@@ -555,6 +561,7 @@ pub(crate) async fn cancel(
                 .event_tx
                 .send(ServerEventV2::CancelReceived {
                     ip: client_info.ip,
+                    sender_fingerprint: client_info.cert.as_deref().map(fingerprint_from_cert_der),
                     session_id: session_id.clone(),
                 })
                 .await;

@@ -4,15 +4,21 @@ use crate::http::dto_v2::{
     InfoResponseDtoV2, PrepareDownloadResponseDtoV2, PrepareUploadRequestDtoV2,
     PrepareUploadResponseDtoV2, PrepareUploadResultV2, RegisterDtoV2, RegisterResponseDtoV2,
 };
+use crate::http::server::reverse::{relay_port, UPGRADE_PROTOCOL};
 use crate::model::discovery::ProtocolType;
 use futures_util::StreamExt;
+use reqwest::header::{CONNECTION, UPGRADE};
 use reqwest::{Response, StatusCode};
+use std::net::{Ipv4Addr, SocketAddr};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 /// HTTP client for LocalSend Protocol v2.2.
 pub struct LsHttpClientV2 {
     client: reqwest::Client,
+
+    /// The fingerprint the client is pinned to, if any.
+    expected_fingerprint: Option<String>,
 }
 
 impl LsHttpClientV2 {
@@ -36,7 +42,13 @@ impl LsHttpClientV2 {
         timeout: Option<std::time::Duration>,
     ) -> Result<Self, ClientError> {
         Ok(Self {
-            client: super::create_reqwest_client(private_key, cert, expected_fingerprint, timeout)?,
+            client: super::create_reqwest_client(
+                private_key,
+                cert,
+                expected_fingerprint.clone(),
+                timeout,
+            )?,
+            expected_fingerprint,
         })
     }
 
@@ -56,7 +68,21 @@ impl LsHttpClientV2 {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
 
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            expected_fingerprint: None,
+        })
+    }
+
+    /// The host and port to dial for the peer at `ip` and `port`: those of
+    /// the relay, when the pinned peer keeps a connection open for that.
+    fn address(&self, protocol: ProtocolType, ip: &str, port: u16) -> (String, u16) {
+        match self.expected_fingerprint.as_deref().and_then(relay_port) {
+            Some(port) if protocol == ProtocolType::Https => {
+                (Ipv4Addr::LOCALHOST.to_string(), port)
+            }
+            _ => (ip.to_string(), port),
+        }
     }
 
     /// Registers with another device for discovery.
@@ -78,10 +104,11 @@ impl LsHttpClientV2 {
         port: u16,
         payload: RegisterDtoV2,
     ) -> Result<ResultWithPublicKey<RegisterResponseDtoV2>, ClientError> {
+        let (host, port) = self.address(protocol, ip, port);
         let url = TargetUrl {
             version: ApiVersion::V2,
             protocol: protocol.as_str(),
-            host: ip.to_string(),
+            host,
             port,
             path: "/register",
             params: &[],
@@ -115,6 +142,49 @@ impl LsHttpClientV2 {
             cert_fingerprint,
             body,
         })
+    }
+
+    /// Registers like [`LsHttpClientV2::register`], but keeps the connection
+    /// open for the peer to send to this device, for when it cannot connect by
+    /// itself. The connection must be served, see [`ServerHandle::serve_reversed`].
+    ///
+    /// Returns the connection and the address of the peer. Fails with the
+    /// status 200 when the peer does not support this.
+    ///
+    /// [`ServerHandle::serve_reversed`]: crate::http::server::ServerHandle::serve_reversed
+    pub(crate) async fn register_reversed(
+        &self,
+        ip: &str,
+        port: u16,
+        payload: RegisterDtoV2,
+    ) -> Result<(reqwest::Upgraded, SocketAddr), ClientError> {
+        let url = TargetUrl {
+            version: ApiVersion::V2,
+            protocol: ProtocolType::Https.as_str(),
+            host: ip.to_string(),
+            port,
+            path: "/register",
+            params: &[],
+        }
+        .to_string();
+
+        let res = self
+            .client
+            .post(&url)
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, UPGRADE_PROTOCOL)
+            .json(&payload)
+            .send()
+            .await?;
+
+        if res.status() != StatusCode::SWITCHING_PROTOCOLS {
+            return res.into_error().await;
+        }
+
+        let remote_addr = res
+            .remote_addr()
+            .ok_or_else(|| anyhow::anyhow!("Unknown remote address"))?;
+        Ok((res.upgrade().await?, remote_addr))
     }
 
     /// Prepares a file upload session with the receiver.
@@ -160,10 +230,11 @@ impl LsHttpClientV2 {
             Some(pin) => &[("pin", pin)],
             None => &[],
         };
+        let (host, port) = self.address(protocol, ip, port);
         let url = TargetUrl {
             version: ApiVersion::V2,
             protocol: protocol.as_str(),
-            host: ip.to_string(),
+            host,
             port,
             path: "/prepare-upload",
             params: pin_params,
@@ -249,10 +320,11 @@ impl LsHttpClientV2 {
         body: reqwest::Body,
         cancel: CancellationToken,
     ) -> Result<(), ClientError> {
+        let (host, port) = self.address(protocol, ip, port);
         let url = TargetUrl {
             version: ApiVersion::V2,
             protocol: protocol.as_str(),
-            host: ip.to_string(),
+            host,
             port,
             path: "/upload",
             params: &[
@@ -301,10 +373,11 @@ impl LsHttpClientV2 {
         port: u16,
         session_id: &str,
     ) -> Result<(), ClientError> {
+        let (host, port) = self.address(protocol, ip, port);
         let url = TargetUrl {
             version: ApiVersion::V2,
             protocol: protocol.as_str(),
-            host: ip.to_string(),
+            host,
             port,
             path: "/cancel",
             params: &[("sessionId", session_id)],

@@ -2,6 +2,7 @@ pub mod common;
 mod connection_limit;
 pub mod internal;
 mod peer_ip;
+pub(crate) mod reverse;
 pub mod v2;
 pub mod v3;
 pub mod web;
@@ -130,7 +131,16 @@ impl AppState {
 /// A handle to a running server for interactions initiated by the application
 /// (as opposed to the event channels which are driven by incoming requests).
 pub struct ServerHandle {
-    v2: Option<Arc<V2State>>,
+    state: AppState,
+
+    /// `None` when the server does not use TLS.
+    tls_config: Option<TlsConfig>,
+
+    /// The connections being served, dropped when `cancel` is cancelled.
+    connections: TaskTracker,
+
+    /// Cancelled when the server is stopped.
+    cancel: CancellationToken,
 
     /// The port the listeners are bound to.
     port: u16,
@@ -199,7 +209,7 @@ impl ServerHandle {
     ///
     /// Returns `true` when a session was cancelled.
     pub async fn cancel_v2_session(&self, session_id: &str) -> bool {
-        let Some(v2) = &self.v2 else {
+        let Some(v2) = &self.state.v2 else {
             return false;
         };
         let mut slot = v2.session.lock().await;
@@ -249,6 +259,7 @@ pub async fn start_with_port(
 
     let task = tokio::spawn({
         let state = state.clone();
+        let tls_config = tls_config.clone();
         let cancel = cancel.clone();
         let connections = connections.clone();
         let v2_event_tx = state.v2.as_ref().map(|v2| v2.event_tx.clone());
@@ -291,7 +302,10 @@ pub async fn start_with_port(
     });
 
     Ok(ServerHandle {
-        v2: state.v2.clone(),
+        state,
+        tls_config,
+        connections,
+        cancel,
         port: bound_port,
         ipv6_bound,
         task: Mutex::new(Some(task)),
@@ -484,15 +498,17 @@ async fn start_server_with_listener(
     }
 }
 
-async fn serve_connection(
-    tcp_stream: tokio::net::TcpStream,
+async fn serve_connection<I>(
+    io: I,
     remote_addr: SocketAddr,
     tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
     app_state: AppState,
-) {
+) where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let res = match tls_acceptor {
         Some(tls_acceptor) => {
-            let tls_stream = match tls_acceptor.accept(tcp_stream).await {
+            let tls_stream = match tls_acceptor.accept(io).await {
                 Ok(tls_stream) => tls_stream,
                 Err(err) => {
                     tracing::warn!("TLS handshake error: {err:#}");
@@ -523,7 +539,7 @@ async fn serve_connection(
                 tls: false,
                 cert: None,
             };
-            serve_http(tcp_stream, client_info, app_state).await
+            serve_http(io, client_info, app_state).await
         }
     };
 
@@ -552,6 +568,7 @@ where
                 handle_request(req)
             }),
         )
+        .with_upgrades()
         .await
 }
 
@@ -655,9 +672,11 @@ async fn handle_request_inner(mut req: Request<Incoming>) -> Result<Response<Box
                 return Err(AppError::Status(StatusCode::NOT_FOUND));
             }
 
-            Ok(v2::register(req.into_body(), state, client_info)
+            let switching = reverse::switch_protocols(&mut req, &client_info);
+            let response = v2::register(req.into_body(), state, client_info)
                 .await?
-                .into_response())
+                .into_response();
+            Ok(switching.unwrap_or(response))
         }
         // Old clients (v1.17 and earlier) probe unknown peers on the v1 route
         (&Method::GET, "/api/localsend/v1/info") | (&Method::GET, "/api/localsend/v2/info") => {

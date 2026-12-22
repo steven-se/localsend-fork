@@ -293,14 +293,17 @@ class HttpServerPrepareUploadAbortedEvent extends HttpServerEvent {
 
 /// The remote device cancels a transfer this application is currently
 /// *sending* to it. [sessionId] is the session ID issued by the remote device
-/// during prepare-upload. The application must verify that [ip] matches the
+/// during prepare-upload. The application must verify that [ip] or
+/// [senderFingerprint], which is proven by the client certificate, matches the
 /// target of the send session before cancelling it.
 class HttpServerCancelReceivedEvent extends HttpServerEvent {
   final String ip;
+  final String? senderFingerprint;
   final String sessionId;
 
   HttpServerCancelReceivedEvent({
     required this.ip,
+    required this.senderFingerprint,
     required this.sessionId,
   });
 }
@@ -525,10 +528,11 @@ Future<void> setupHttpServerIsolate(
                       sessionId: sessionId,
                     ),
                   );
-                case RsServerEvent_CancelReceived(:final ip, :final sessionId):
+                case RsServerEvent_CancelReceived(:final ip, :final senderFingerprint, :final sessionId):
                   emit(
                     HttpServerCancelReceivedEvent(
                       ip: ip,
+                      senderFingerprint: senderFingerprint,
                       sessionId: sessionId,
                     ),
                   );

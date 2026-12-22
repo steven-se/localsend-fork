@@ -3360,7 +3360,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 5:
         return RsServerEvent_CancelReceived(
           ip: dco_decode_String(raw[1]),
-          sessionId: dco_decode_String(raw[2]),
+          senderFingerprint: dco_decode_opt_String(raw[2]),
+          sessionId: dco_decode_String(raw[3]),
         );
       case 6:
         return RsServerEvent_WebPrepareDownload(
@@ -4830,8 +4831,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return RsServerEvent_PrepareUploadAborted(sessionId: var_sessionId);
       case 5:
         var var_ip = sse_decode_String(deserializer);
+        var var_senderFingerprint = sse_decode_opt_String(deserializer);
         var var_sessionId = sse_decode_String(deserializer);
-        return RsServerEvent_CancelReceived(ip: var_ip, sessionId: var_sessionId);
+        return RsServerEvent_CancelReceived(ip: var_ip, senderFingerprint: var_senderFingerprint, sessionId: var_sessionId);
       case 6:
         var var_ip = sse_decode_String(deserializer);
         var var_sessionId = sse_decode_String(deserializer);
@@ -6286,9 +6288,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case RsServerEvent_PrepareUploadAborted(sessionId: final sessionId):
         sse_encode_i_32(4, serializer);
         sse_encode_String(sessionId, serializer);
-      case RsServerEvent_CancelReceived(ip: final ip, sessionId: final sessionId):
+      case RsServerEvent_CancelReceived(ip: final ip, senderFingerprint: final senderFingerprint, sessionId: final sessionId):
         sse_encode_i_32(5, serializer);
         sse_encode_String(ip, serializer);
+        sse_encode_opt_String(senderFingerprint, serializer);
         sse_encode_String(sessionId, serializer);
       case RsServerEvent_WebPrepareDownload(ip: final ip, sessionId: final sessionId, userAgent: final userAgent):
         sse_encode_i_32(6, serializer);

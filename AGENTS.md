@@ -116,6 +116,8 @@ Server event `ip`s are `PeerIp` (IP + IPv6 scope): a link-local peer renders as 
 
 TLS uses per-device on-the-fly certificates with **mandatory client certificates** (optional while the web pages are served, so browsers can connect); the peer identity is the uppercase-hex SHA-256 of the client cert DER, and `Register` is simply not emitted when a payload's claimed fingerprint disagrees with the cert or no cert was presented; `prepare-upload` with a cert whose fingerprint disagrees with the claim is rejected with 403. Use `PrepareUpload`'s `sender_fingerprint` (Dart: `event.senderFingerprint`), never `info.fingerprint`: it is the cert fingerprint on TLS, the self-reported one only in encryption-off mode, and `null` for a cert-less TLS client (a browser while the web pages are served) — such a sender is anonymous and must never match a favorite.
 
+A device that reaches a peer but is never reached back (e.g. because its VPN blocks incoming connections) registers with an `Upgrade` header, which keeps the connection open, and serves its own server over it, TLS included (`server/reverse.rs`). On the peer that connection becomes a loopback relay which `LsHttpClientV2` dials whenever it is pinned to the fingerprint of such a device, so the app only ever sees the device's real address.
+
 Both the receive pin and the web-send pin are fixed at server start, so changing either restarts the server.
 
 Web assets for the browser download page are embedded from `packages/core/assets/web/`.

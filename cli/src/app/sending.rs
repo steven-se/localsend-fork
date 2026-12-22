@@ -11,12 +11,13 @@ use crate::util::SpeedMeter;
 use bytes::Bytes;
 use crossterm::event::KeyEvent;
 use localsend::discovery::StatefulDevice;
+use localsend::http::server::PeerIp;
 use localsend::model::transfer::{FileDto, FileMetadata};
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -126,10 +127,24 @@ pub(super) struct SendState {
     pub(super) session_id: Option<String>,
     pub(super) alias: String,
     pub(super) host: String,
+    pub(super) fingerprint: String,
     pub(super) total_bytes: u64,
     pub(super) sent: Arc<AtomicU64>,
     pub(super) cancel: send_task::SendCancel,
     pub(super) speed: SpeedMeter,
+}
+
+impl SendState {
+    /// Cancels the transfer if the requesting peer is its target. The address
+    /// of the peer differs when it was reached over a connection it opened itself.
+    pub(super) fn cancel_by_peer(&self, ip: PeerIp, fingerprint: Option<&str>, session_id: &str) {
+        if self.session_id.as_deref() == Some(session_id)
+            && (self.host == ip.to_string() || Some(self.fingerprint.as_str()) == fingerprint)
+        {
+            self.cancel.by_peer.store(true, Ordering::Relaxed);
+            self.cancel.token.cancel();
+        }
+    }
 }
 
 /// Expands a file or directory into local paths and protocol-v2 file names.
@@ -275,6 +290,7 @@ fn spawn_transfer(
         session_id: None,
         alias: sanitize::single_line(&device.device.alias),
         host,
+        fingerprint: device.device.fingerprint.clone(),
         total_bytes,
         sent: progress.clone(),
         cancel: cancel.clone(),
@@ -445,14 +461,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_MESSAGE_BYTES, MAX_STDIN_BYTES, collect_path, read_stdin, strip_trailing_line_break,
-        text_transfer,
+        MAX_MESSAGE_BYTES, MAX_STDIN_BYTES, SendState, collect_path, read_stdin,
+        strip_trailing_line_break, text_transfer,
     };
+    use crate::send_task::SendCancel;
     use crate::ui::Ui;
+    use crate::util::SpeedMeter;
     use bytes::Bytes;
+    use localsend::http::server::PeerIp;
     use std::fs;
     use std::io::Read;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TestDirectory(PathBuf);
@@ -562,6 +582,34 @@ mod tests {
         assert_eq!(file.size, 5);
         assert_eq!(total_bytes, 5);
         assert!(sources.contains_key(&file.id));
+    }
+
+    #[test]
+    fn only_the_target_can_cancel() {
+        let is_cancelled = |ip: &str, fingerprint, session_id| {
+            let send = SendState {
+                session_id: Some("session".to_string()),
+                alias: String::new(),
+                host: "192.168.0.2".to_string(),
+                fingerprint: "TARGET".to_string(),
+                total_bytes: 0,
+                sent: Arc::default(),
+                cancel: SendCancel::new(),
+                speed: SpeedMeter::new(),
+            };
+            let ip = PeerIp {
+                ip: ip.parse().unwrap(),
+                scope_id: None,
+            };
+            send.cancel_by_peer(ip, fingerprint, session_id);
+            send.cancel.token.is_cancelled()
+        };
+
+        assert!(is_cancelled("192.168.0.2", None, "session"));
+        assert!(is_cancelled("192.168.0.3", Some("TARGET"), "session"));
+        assert!(!is_cancelled("192.168.0.3", Some("OTHER"), "session"));
+        assert!(!is_cancelled("192.168.0.3", None, "session"));
+        assert!(!is_cancelled("192.168.0.2", Some("TARGET"), "other"));
     }
 
     #[test]
