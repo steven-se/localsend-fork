@@ -1,0 +1,92 @@
+name: Fork Release
+
+# Builds and publishes main once CI has passed. Versions are LocalSend's version plus a number that always increases.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+concurrency: fork-release
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    # The builds check out the latest commit, so it has to be the one that CI has tested.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha
+    runs-on: ubuntu-latest
+    outputs:
+      last: ${{ steps.version.outputs.last }}
+      number: ${{ steps.version.outputs.number }}
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Get the next version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')
+          if [ -n "$last" ] && git diff --quiet "$last" HEAD -- . ':!*.md' ':!.github'; then
+            echo "Nothing to release since $last"
+            exit
+          fi
+          base=$(sed -n 's/^version: \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' app/pubspec.yaml)
+          number=100
+          if [ -n "$last" ]; then number=$(( ${last##*.} + 1 )); fi
+          echo "last=$last" >> $GITHUB_OUTPUT
+          echo "number=$number" >> $GITHUB_OUTPUT
+          echo "version=$base.$number" >> $GITHUB_OUTPUT
+
+  build_apk:
+    needs: version
+    if: needs.version.outputs.version
+    uses: ./.github/workflows/build_android_apk.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      number: ${{ needs.version.outputs.number }}
+    secrets: inherit
+
+  build_windows_exe:
+    needs: version
+    if: needs.version.outputs.version
+    uses: ./.github/workflows/build_windows_exe_unsigned.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      number: ${{ needs.version.outputs.number }}
+
+  release:
+    needs: [version, build_apk, build_windows_exe]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LAST: ${{ needs.version.outputs.last }}
+      VERSION: ${{ needs.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: result
+          merge-multiple: true
+
+      - name: Publish
+        run: |
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mv "result/app-$abi-release.apk" "result/LocalSend-$VERSION-android-$abi.apk"
+          done
+          mv result/*.exe "result/LocalSend-$VERSION-windows-x86-64.exe"
+          echo "LocalSend ${VERSION%.*} with the changes of this fork." > notes.md
+          if [ -n "$LAST" ]; then git log --first-parent --format='- %s' "$LAST..HEAD" >> notes.md; fi
+          gh release create "v$VERSION" result/* --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md

@@ -1,3 +1,11 @@
+> [!NOTE]
+> This is an unofficial fork of [LocalSend](https://github.com/localsend/localsend) with a few fixes. It follows every stable LocalSend release automatically and works with the official app.
+>
+> - A PC can send to a phone that blocks incoming connections, for example because of an always-on VPN such as RethinkDNS. Both devices need this fork.
+> - The history page no longer freezes when it contains a very long message.
+>
+> [Download for Windows and Android](https://github.com/steven-se/localsend-fork/releases/latest). Uninstall the official app first. Windows updates itself when you sign in. On Android, add `https://github.com/steven-se/localsend-fork` to [Obtainium](https://github.com/ImranR98/Obtainium).
+
 # LocalSend
 
 [![CI status][ci-badge]][ci-workflow]

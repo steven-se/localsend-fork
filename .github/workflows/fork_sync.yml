@@ -1,0 +1,40 @@
+name: Fork Sync
+
+# Merges the latest stable LocalSend release into main. The push starts CI, which in turn starts "Fork Release".
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      # GITHUB_TOKEN may not push changes to workflow files and its pushes don't start CI, a deploy key does both.
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.SYNC_DEPLOY_KEY }}
+
+      # GitHub disables schedules after 60 days without a commit, enabling the workflow again resets that.
+      - name: Keep the schedule enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable fork_sync.yml
+
+      - name: Merge the latest LocalSend release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo localsend/localsend --json tagName --jq .tagName)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch https://github.com/localsend/localsend "refs/tags/$tag"
+          git merge FETCH_HEAD -m "merge: LocalSend $tag"
+          git push origin HEAD:main

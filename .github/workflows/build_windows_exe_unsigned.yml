@@ -2,6 +2,12 @@ name: Build windows exe (unsigned)
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+      number:
+        type: string
 
 env:
   FLUTTER_VERSION: "3.41.9"
@@ -54,7 +60,7 @@ jobs:
 
       - name: Compile for Windows
         working-directory: app
-        run: flutter build windows
+        run: flutter build windows ${{ inputs.number && format('--build-number={0}', inputs.number) }}
 
       - name: Prepare Inno Setup payload
         run: |
@@ -66,7 +72,7 @@ jobs:
 
       # SkipMsixHelper: the helper would be unsigned and Add-AppxPackage rejects unsigned packages
       - name: Compile installer (unsigned)
-        run: iscc /DSkipSignTool /DSkipMsixHelper "/DPayloadDir=${{ runner.temp }}\inno" "/DResultDir=${{ runner.temp }}\inno-result" support\scripts\compile_windows_exe-inno.iss
+        run: iscc ${{ inputs.version && format('/DForkVersion={0}', inputs.version) }} /DSkipSignTool /DSkipMsixHelper "/DPayloadDir=${{ runner.temp }}\inno" "/DResultDir=${{ runner.temp }}\inno-result" support\scripts\compile_windows_exe-inno.iss
 
       - name: Rename installer
         run: Rename-Item -Path "${{ runner.temp }}\inno-result\localsend.exe" -NewName "LocalSend-${{ needs.build.outputs.version }}-windows-x86-64.exe"
