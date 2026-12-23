@@ -12,6 +12,9 @@ PrivilegesRequired=lowest
 [Files]
 Source: "update.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
-[Registry]
-Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "LocalSendUpdate"; ValueData: "conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""{app}\update.ps1"""; Flags: uninsdeletevalue
+[Run]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\update.ps1"" -Register"; Flags: runhidden
+
+[UninstallRun]
+Filename: "schtasks.exe"; Parameters: "/delete /tn ""LocalSend Update"" /f"; Flags: runhidden; RunOnceId: "DeleteUpdateTask"
 
