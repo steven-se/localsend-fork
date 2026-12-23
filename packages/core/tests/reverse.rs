@@ -377,9 +377,30 @@ async fn test_sends_to_blocked_peer() {
     assert!(!receiving.task.is_finished());
 }
 
+/// Forwards connections to `port` like a VPN that does not pass on that a
+/// client is gone, until the server sends something to it.
+async fn start_vpn(port: u16) -> u16 {
+    let listener = TcpListener::bind((HOST, 0)).await.unwrap();
+    let vpn_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let server = TcpStream::connect((HOST, port)).await.unwrap();
+                let (mut client_rx, mut client_tx) = client.into_split();
+                let (mut server_rx, mut server_tx) = server.into_split();
+                tokio::join!(
+                    async { drop(tokio::io::copy(&mut client_rx, &mut server_tx).await) },
+                    async { drop(tokio::io::copy(&mut server_rx, &mut client_tx).await) },
+                );
+            });
+        }
+    });
+    vpn_port
+}
+
 /// The app clears its list before it announces itself.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_blocked_peer_stays_listed() {
+async fn test_blocked_peer_stays_listed_until_gone() {
     let (sender, receiver) = (Peer::new().await, Peer::new().await);
     let port = blocked_port();
     let (event_tx, mut event_rx) = mpsc::channel(16);
@@ -399,17 +420,27 @@ async fn test_blocked_peer_stays_listed() {
             download: false,
         })
         .await;
-    let _receiving = receiver.accept_from(sender.server.port(), port).await;
+    let vpn_port = start_vpn(sender.server.port()).await;
+    let receiving = receiver.accept_from(vpn_port, port).await;
     send_eventually(&sender, &receiver, port, &[("a", vec![1])])
         .await
         .unwrap();
 
-    while event_rx.try_recv().is_ok() {}
-    let announcing = tokio::spawn(async move { discovery.announce().await });
-    let event = tokio::time::timeout(Duration::from_secs(1), event_rx.recv()).await;
-    assert!(matches!(event, Ok(Some(DiscoveryEvent::Updated { device }))
-        if device.fingerprint == receiver.cert.fingerprint));
-    announcing.abort();
+    for _ in 0..2 {
+        while event_rx.try_recv().is_ok() {}
+        discovery.announce().await;
+        assert!(
+            matches!(event_rx.try_recv(), Ok(DiscoveryEvent::Updated { device })
+            if device.fingerprint == receiver.cert.fingerprint)
+        );
+    }
+
+    drop(receiving);
+    for _ in 0..2 {
+        while event_rx.try_recv().is_ok() {}
+        discovery.announce().await;
+        assert!(event_rx.try_recv().is_err());
+    }
 }
 
 /// An address that stopped working must not hide another one that works.

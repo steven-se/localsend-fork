@@ -393,7 +393,7 @@ impl LsHttpClientV2 {
     ///
     /// GET /api/localsend/v2/info
     ///
-    /// This is primarily for debugging purposes.
+    /// It has no effect on the remote device, unlike [`Self::register`].
     ///
     /// # Arguments
     /// * `protocol` - HTTP or HTTPS
@@ -408,10 +408,11 @@ impl LsHttpClientV2 {
         ip: &str,
         port: u16,
     ) -> Result<InfoResponseDtoV2, ClientError> {
+        let (host, port) = self.address(protocol, ip, port);
         let url = TargetUrl {
             version: ApiVersion::V2,
             protocol: protocol.as_str(),
-            host: ip.to_string(),
+            host,
             port,
             path: "/info",
             params: &[],

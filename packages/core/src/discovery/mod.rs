@@ -35,8 +35,8 @@ const MULTICAST_CHANNEL_SIZE: usize = 64;
 /// [`DiscoveryHandle::serve_reversed`] considers it blocked.
 const INBOUND_GRACE: Duration = Duration::from_secs(1);
 
-/// How long [`DiscoveryHandle::serve_reversed`] waits for the answer of a
-/// device. Longer than the discovery, as the device is known to be there.
+/// How long to wait for the answer of a device that needs or keeps a reversed
+/// connection. Longer than the discovery, as the device was there before.
 const REVERSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long [`DiscoveryHandle::serve_reversed`] waits before it replaces a
@@ -193,6 +193,17 @@ impl DiscoveryState {
         )
     }
 
+    /// A client for a known device, which goes over its reversed connection
+    /// if there is one.
+    fn pinned_client(&self, fingerprint: &str) -> Result<LsHttpClientV2, ClientError> {
+        LsHttpClientV2::try_new(
+            &self.identity.private_key_pem,
+            &self.identity.cert_pem,
+            Some(fingerprint.to_string()),
+            Some(REVERSE_TIMEOUT),
+        )
+    }
+
     /// Registers with `host:port` and, when a device answers, puts it into
     /// the store. Returns the device's stored state after the merge, or
     /// `None` when the answer carried this device's own fingerprint.
@@ -289,15 +300,40 @@ impl DiscoveryHandle {
     /// multicast is unavailable.
     ///
     /// Devices that keep a connection open because nothing else reaches them
-    /// are emitted as `Updated` right away.
+    /// are asked over it instead, and emitted as `Updated` when they answer.
     pub async fn announce(&self) {
-        for StatefulDevice { device, .. } in self.devices() {
-            if relay_port(&device.fingerprint).is_some() {
-                self.state.emit(DiscoveryEvent::Updated { device });
+        let relayed = (self.devices().into_iter())
+            .map(|stored| stored.device)
+            .filter(|device| relay_port(&device.fingerprint).is_some())
+            .map(|device| self.confirm_relayed(device));
+        let announce = async {
+            if let Ok(multicast) = &self.multicast {
+                multicast.announce().await;
             }
-        }
-        if let Ok(multicast) = &self.multicast {
-            multicast.announce().await;
+        };
+        tokio::join!(futures_util::future::join_all(relayed), announce);
+    }
+
+    /// Emits a device that keeps a connection open if it still answers: the
+    /// connection alone does not prove it, as a VPN may hide that it was lost.
+    async fn confirm_relayed(&self, device: DiscoveredDevice) {
+        let Some(HttpChannel {
+            host,
+            port,
+            protocol,
+        }) = device.http()
+        else {
+            return;
+        };
+        let result = async {
+            self.state
+                .pinned_client(&device.fingerprint)?
+                .info(*protocol, host, *port)
+                .await
+        };
+        match result.await {
+            Ok(_) => self.state.emit(DiscoveryEvent::Updated { device }),
+            Err(err) => tracing::debug!("No answer from {}: {err:#}", device.alias),
         }
     }
 
@@ -553,12 +589,7 @@ impl DiscoveryHandle {
             return Ok(());
         }
 
-        let client = LsHttpClientV2::try_new(
-            &self.state.identity.private_key_pem,
-            &self.state.identity.cert_pem,
-            Some(fingerprint.to_string()),
-            Some(REVERSE_TIMEOUT),
-        )?;
+        let client = self.state.pinned_client(fingerprint)?;
         while let Some(device) = self.device_by_fingerprint(fingerprint) {
             let channels = device.get_ranked_channels().into_iter();
             for HttpChannel { host, port, .. } in channels.filter_map(DeviceChannel::http) {
